@@ -1,0 +1,89 @@
+# .gitlab-ci.yml
+# ─────────────────────────────────────────────────────────────────────────────
+# GitLab CI/CD pipeline for the CloudThat Demos Portal frontend.
+# Deploys to Azure Static Web Apps on every push to main.
+#
+# SETUP — add these CI/CD variables in GitLab:
+#   Settings → CI/CD → Variables → Add variable
+#
+#   AZURE_STATIC_WEB_APPS_API_TOKEN   (masked, protected)
+#     Get from: Azure Portal → Static Web App → Manage deployment token
+#
+#   VITE_ADMIN_API_URL                (protected)
+#     e.g. https://demos-admin-func.azurewebsites.net/api
+#
+#   VITE_AZURE_API_URL                (protected)
+#     e.g. https://demos-user-func.azurewebsites.net/api
+#
+#   VITE_KEYCLOAK_URL                 (protected)
+#     e.g. https://your-keycloak.example.com
+#
+#   VITE_KEYCLOAK_REALM               = demos
+#   VITE_KEYCLOAK_CLIENT_ID           = demos-frontend
+#   VITE_ADMIN_EMAILS                 = santosh.l@cloudthat.com
+# ─────────────────────────────────────────────────────────────────────────────
+
+stages:
+  - build
+  - deploy
+
+# ── Build stage ───────────────────────────────────────────────────────────────
+build:
+  stage: build
+  image: node:20-alpine
+  cache:
+    key: "$CI_COMMIT_REF_SLUG-node"
+    paths:
+      - node_modules/
+  before_script:
+    - npm ci
+  script:
+    # Write .env file from CI/CD variables
+    - |
+      cat > .env << EOF
+      VITE_ADMIN_API_URL=${VITE_ADMIN_API_URL}
+      VITE_AZURE_API_URL=${VITE_AZURE_API_URL}
+      VITE_KEYCLOAK_URL=${VITE_KEYCLOAK_URL}
+      VITE_KEYCLOAK_REALM=${VITE_KEYCLOAK_REALM:-demos}
+      VITE_KEYCLOAK_CLIENT_ID=${VITE_KEYCLOAK_CLIENT_ID:-demos-frontend}
+      VITE_ADMIN_EMAILS=${VITE_ADMIN_EMAILS:-santosh.l@cloudthat.com}
+      EOF
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 hour
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
+
+# ── Deploy to Azure Static Web Apps ──────────────────────────────────────────
+deploy-production:
+  stage: deploy
+  image: mcr.microsoft.com/appsvc/staticappsclient:stable
+  needs: [build]
+  dependencies:
+    - build
+  script:
+    - |
+      /bin/staticsites/StaticSitesClient upload \
+        --apiToken "$AZURE_STATIC_WEB_APPS_API_TOKEN" \
+        --app "dist" \
+        --verbose
+  environment:
+    name: production
+    url: https://$AZURE_SWA_HOSTNAME
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# ── Close PR environment (optional) ──────────────────────────────────────────
+close-pr:
+  stage: deploy
+  image: mcr.microsoft.com/appsvc/staticappsclient:stable
+  script:
+    - |
+      /bin/staticsites/StaticSitesClient close \
+        --apiToken "$AZURE_STATIC_WEB_APPS_API_TOKEN"
+  rules:
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main" && $CI_MERGE_REQUEST_EVENT_TYPE == "close"
+  when: manual
